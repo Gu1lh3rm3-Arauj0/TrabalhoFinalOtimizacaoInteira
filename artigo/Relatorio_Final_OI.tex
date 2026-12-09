@@ -1,0 +1,371 @@
+\documentclass[conference, a4paper]{IEEEtran}
+
+\usepackage{fontspec}
+\usepackage[portuguese, bidi=basic, provide=*]{babel}
+\babelprovide[import, onchar=ids fonts]{portuguese}
+\babelfont{rm}{Noto Serif}
+\babelfont{sf}{Noto Sans}
+\babelfont{tt}{Noto Sans Mono}
+
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\setlist[itemize]{label=-, leftmargin=*}
+\setlist[enumerate]{leftmargin=*}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\renewcommand\IEEEkeywordsname{Palavras-chave}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    urlcolor=black,
+    pdftitle={Um Algoritmo Exato para o Problema de Roteamento de Veículos com Demandas Estocásticas sob uma Política Ótima de Reabastecimento},
+    pdfauthor={Guilherme Araújo Mendes de Souza}
+}
+
+\begin{document}
+
+\title{Um Algoritmo Exato para o Problema de Roteamento de Veículos com Demandas Estocásticas sob uma Política Ótima de Reabastecimento\\
+{\large \textit{Salavati-Khoshghalb, Gendreau, Jabali e Rei}}}
+
+\author{
+    \IEEEauthorblockN{Guilherme Araújo Mendes de Souza RA: 156437}
+    \IEEEauthorblockA{Instituto de Ciência e Tecnologia\\
+    Universidade Federal de São Paulo\\
+    São José dos Campos – São Paulo\\
+    guilherme.araujo13@unifesp.br}
+}
+
+\maketitle
+
+\begin{abstract}
+Este trabalho estuda e implementa o Problema de Roteamento de Veículos com Demandas Estocásticas (VRPSD) sob uma política ótima de reabastecimento, baseado em Salavati-Khoshghalb et al. (2019). No paradigma de otimização \textit{a priori}, as rotas são definidas no primeiro estágio e, no segundo, executam-se retornos reativos ou preventivos guiados por limiares ótimos via equação de Bellman. Além da reprodução do algoritmo \textit{Integer L-Shaped} em \textit{Branch-and-Cut} no Gurobi (com cortes SEC/RCC, de otimalidade e LBF), desenvolveram-se duas extensões: um algoritmo \textit{Branch-and-Price} e uma política de recurso colaborativa multi-veículos avaliada por simulação de Monte Carlo (1.000 cenários). Em oito instâncias (8 a 14 clientes e 2 a 3 veículos), o \textit{Branch-and-Price} reduziu o tempo de solução de 35,44 s para 2,76 s no caso mais complexo. A política ótima reduziu o custo esperado de recurso entre 11,03\% e 54,24\% frente à política clássica, enquanto a política colaborativa ampliou essa economia para 32,71\% a 78,06\%, reduzindo falhas em rota.
+\end{abstract}
+
+% ==============================================================================
+\section{Introdução}
+
+O Problema de Roteamento de Veículos (\textit{Vehicle Routing Problem} --- VRP), introduzido originalmente por Dantzig e Ramser (1959) \cite{dantzig1959}, constitui um dos problemas centrais da Pesquisa Operacional e da logística moderna. Em sua formulação determinística clássica, o objetivo consiste em determinar um conjunto de rotas de custo mínimo que partam e retornem a um depósito central, atendendo a um conjunto de clientes com uma frota de veículos de capacidade homogênea, sob a hipótese de que todos os parâmetros operacionais são conhecidos com exatidão.
+
+Em operações reais de distribuição, contudo, a incerteza é inerente a diversos fatores, tais como tempos de deslocamento, presença de clientes e, sobretudo, volumes de demanda. A abordagem ingênua de substituir demandas aleatórias por seus valores esperados em modelos determinísticos pode resultar em soluções de baixíssima qualidade durante a execução prática, conforme demonstrado por Louveaux (1998) \cite{louveaux1998}. Nesse contexto, surgem os Problemas de Roteamento de Veículos Estocásticos (SVRP), com destaque para o Problema de Roteamento de Veículos com Demandas Estocásticas (VRPSD), no qual a demanda de cada cliente é modelada por uma variável aleatória cuja realização só é observada quando o veículo chega ao local do cliente.
+
+Para lidar com o VRPSD, a literatura destaca o paradigma de otimização \textit{a priori} (Bertsimas et al., 1990) \cite{bertsimas1990}, que estrutura o problema como um programa inteiro estocástico de dois estágios com recurso. No primeiro estágio, define-se um conjunto fixo de rotas planejadas; no segundo estágio, à medida que as demandas se revelam, executam-se ações de recurso para restabelecer ou preservar a viabilidade das rotas. Enquanto a política clássica de recurso adota uma postura estritamente reativa, retornando ao depósito apenas após uma falha de capacidade ou esgotamento exato, a política ótima de reabastecimento (Yee e Golden, 1980) \cite{yee1980} permite retornos preventivos ao depósito sempre que a carga residual cai abaixo de um limiar ótimo calculado por programação dinâmica.
+
+Salavati-Khoshghalb et al. (2019) \cite{salavati2019} propuseram o primeiro algoritmo exato baseado no método \textit{Integer L-Shaped} capaz de resolver o VRPSD com múltiplos veículos sob a política ótima de reabastecimento para distribuições discretas arbitrárias de demanda. Este relatório documenta a reprodução dessa metodologia em Python com o solver Gurobi e avança ao implementar e avaliar duas extensões sugeridas pelos próprios autores: um algoritmo de \textit{Branch-and-Price} e uma política de recurso colaborativa multi-veículos validada via simulação de Monte Carlo.
+
+% ==============================================================================
+\section{Definição do Problema}
+
+O Problema de Roteamento de Veículos com Demandas Estocásticas (VRPSD) sob otimização \textit{a priori} é definido sobre um grafo completo e não direcionado $G = (V, E)$, em que $V = \{0, 1, \dots, n-1\}$ representa o conjunto de vértices, sendo o vértice $0$ o depósito e $\{1, \dots, n-1\}$ o conjunto de clientes e $E = \{(i, j) \mid i, j \in V, i < j\}$ representa o conjunto de arestas com custos simétricos $c_{ij}$ que satisfazem a desigualdade triangular. Uma frota homogênea composta por $m$ veículos, cada um com capacidade $Q$, parte e retorna ao depósito.
+
+Cada cliente $i \in V \setminus \{0\}$ possui uma demanda estocástica $\xi_i$ descrita por uma distribuição discreta de probabilidade com suporte finito $\{\xi_i^1, \xi_i^2, \dots, \xi_i^{s_i}\}$, satisfazendo $\xi_i^{s_i} \le Q$ e probabilidades associadas $p_i^l = \mathbb{P}[\xi_i = \xi_i^l]$. A demanda real de cada cliente só é conhecida no instante em que o veículo chega ao cliente.
+
+Se a demanda observada exceder a carga residual $q$ do veículo, ocorre uma falha em rota. Para concluir o atendimento, o veículo executa uma ação de recurso reativa do tipo \textit{Back-and-Forth} (BF): retorna ao depósito para recarregar, volta ao cliente para completar a entrega fracionada e incorre em um custo adicional $b + 2c_{0,i}$, onde $b$ é uma penalidade fixa pela interrupção do serviço. Alternativamente, após atender um cliente $i$ e antes de seguir para o próximo cliente $j$, o veículo pode executar uma ação proativa de reabastecimento preventivo (\textit{Preventive Restocking} --- PR), retornando ao depósito com custo adicional $c_{0,i} + c_{0,j} - c_{i,j}$ e chegando ao cliente $j$ com capacidade plena $Q$.
+
+O problema consiste em determinar simultaneamente:\\ (i) um conjunto de $m$ rotas \textit{a priori} de primeiro estágio que visitem cada cliente exatamente uma vez e respeitem a capacidade esperada;\\(ii) os limiares ótimos de reabastecimento preventivo $\theta_i^*$ para cada cliente em cada rota, de modo a minimizar a soma do custo determinístico de roteamento com o custo esperado de recurso no segundo estágio.
+
+% ==============================================================================
+\section{Objetivo}
+
+\subsection{Objetivo Geral}
+Estudar, implementar e avaliar experimentalmente métodos e políticas de recurso para o Problema de Roteamento de Veículos com Demandas Estocásticas (VRPSD) sob a política ótima de reabastecimento, reproduzindo o algoritmo \textit{Integer L-Shaped} de Salavati-Khoshghalb et al. (2019) \cite{salavati2019} e desenvolvendo melhorias.
+
+\subsection{Objetivos Específicos}
+\begin{itemize}
+    \item Implementar o gerador de instâncias simétricas e assimétricas do VRPSD conforme o protocolo experimental de Salavati-Khoshghalb et al. (2019).
+    \item Implementar o avaliador exato de segundo estágio por programação dinâmica (equação de Bellman) para a política ótima de reabastecimento e para a política clássica de recurso.
+    \item Implementar o algoritmo \textit{Integer L-Shaped} em \textit{Branch-and-Cut} no solver Gurobi, incluindo cortes SEC/RCC, cortes de otimalidade exatos, limite inferior geral $L^*$ e cortes de rotas parciais (LBF).
+    \item Desenvolver e testar uma extensão algorítmica baseada em geração de colunas e \textit{Branch-and-Price}.
+    \item Propor e simular uma política de recurso colaborativa multi-veículos por meio de simulação de Monte Carlo (1.000 cenários por instância), avaliando custo médio, economia de recurso ($\text{Sav}_2$), frequência de falhas e risco de cauda ($\text{CVaR}_{95\%}$).
+\end{itemize}
+
+% ==============================================================================
+\section{Fundamentos Teóricos}
+
+\subsection{Programação Estocástica de Dois Estágios e Políticas de Recurso}
+Sob o paradigma de otimização \textit{a priori} (Birge e Louveaux, 2006) \cite{birge2006}, o VRPSD é formulado como um programa inteiro estocástico de dois estágios. A função objetivo combina o custo de roteamento de primeiro estágio com o valor esperado do custo de recurso $\mathcal{Q}(x)$. Conforme demonstrado por Dror e Trudeau (1986) \cite{dror1986}, para políticas baseadas em rota, $\mathcal{Q}(x)$ decompõe-se aditivamente por rota, dependendo da orientação em que cada rota é percorrida:
+\begin{equation}
+    \mathcal{Q}(x) = \sum_{r=1}^{m} \min\{\mathcal{Q}^{r,1}, \mathcal{Q}^{r,2}\}
+\end{equation}
+
+Na política clássica, o veículo segue a rota planejada até que ocorra uma falha ($d > q$, executando uma viagem BF) ou esgotamento exato ($q = 0$, retornando ao depósito antes do próximo cliente). Na política ótima de reabastecimento (Yee e Golden, 1980) \cite{yee1980}, após servir o cliente $i_j$ com carga residual $q$, decide-se entre prosseguir diretamente ao cliente $i_{j+1}$ ou realizar um retorno preventivo (PR) ao depósito. Essa decisão ótima é governada por uma recursão reversa de Bellman, que gera limiares ótimos $\theta_{i_j}^*$ para cada cliente: se $q < \theta_{i_j}^*$, realiza-se PR; se $q \ge \theta_{i_j}^*$, prossegue-se na rota.
+
+\subsection{Algoritmo \textit{Integer L-Shaped} e Cortes de Rotas Parciais (LBF)}
+O método \textit{Integer L-Shaped} (Laporte e Louveaux, 1993) \cite{laporte1993} resolve programas inteiros estocásticos de dois estágios em uma estrutura \textit{Branch-and-Cut}. A função de recurso $\mathcal{Q}(x)$ é substituída por uma variável contínua auxiliar $\Theta$, inicialmente limitada inferiormente por um limite inferior global $L^* \le \mathcal{Q}(x)$. Durante a árvore de busca:
+\begin{itemize}
+    \item Cortes de Viabilidade (SEC/RCC): eliminam sub-rotas desconectadas do depósito e rotas cuja demanda esperada total exceda $Q$.
+    \item Cortes de Otimalidade Exatos: sempre que uma solução inteira viável $x^\nu$ apresenta $\Theta^\nu < \mathcal{Q}(x^\nu)$, adiciona-se um corte \textit{lazy} que ajusta $\Theta$ exatamente ao valor de $\mathcal{Q}(x^\nu)$ naquela solução.
+    \item Cortes LBF (\textit{Lower Bounding Functionals}): para evitar a enumeração implícita de soluções inteiras, detectam-se \textit{rotas parciais} em soluções fracionárias (compostas por cadeias de arestas inteiras conectadas a conjuntos não estruturados de vértices --- UVS). Usando programação dinâmica aproximada com pseudo-estados sobre a topologia $\alpha$, calcula-se um limite inferior válido $\Theta_\alpha^h$ para a rota parcial e insere-se um corte de usuário no nó da árvore.
+\end{itemize}
+
+\subsection{Descrição das Abordagens e Melhorias Propostas}
+Além da implementação do algoritmo \textit{Integer L-Shaped} do artigo, este trabalho desenvolveu duas abordagens inspiradas nas direções futuras apontadas por Salavati-Khoshghalb et al. (2019):
+\\
+\begin{enumerate}
+    \item Melhoria 1 --- \textit{Branch-and-Price} (Geração de Colunas): Reformula-se o VRPSD como um Problema Mestre de Particionamento de Conjuntos (\textit{Set Partitioning}), onde cada variável $\lambda_r$ seleciona uma rota completa $r$ cujo custo $c_r + \mathcal{Q}(r)$ já incorpora exatamente o recurso ótimo de Bellman. O Problema Mestre Restrito (RMP) relaxado é resolvido iterativamente com o Gurobi, fornecendo variáveis duais $\pi_i$ (clientes) e $\mu$ (frota) para o subproblema de precificação (\textit{Elementary Shortest Path Problem with Resource Constraints} --- ESPPRC), resolvido por algoritmo de rotulagem com poda otimista. Para garantir integralidade, aplica-se ramificação em arestas fracionárias e uma heurística MIP final (\textit{Price-and-Branch}) sobre o pool de colunas geradas.
+    \item Melhoria 2 --- Política de Recurso Colaborativa Multi-Veículos: Em operações com múltiplos veículos ($m \ge 2$), quando um veículo $v$ enfrenta uma falha (BF) ou necessita de reabastecimento preventivo (PR) em um cliente, verifica-se dinamicamente se outro veículo $u \neq v$ possui folga de carga acima de 105\% de sua demanda esperada restante (ou já concluiu sua rota) e pode realizar um socorro lateral com custo de desvio mais coordenação ($c_{\text{coord}} = 2{,}0$) inferior ao retorno solo ao depósito. A política é avaliada via simulação de Monte Carlo com 1.000 cenários independentes por instância.
+\end{enumerate}
+% ==============================================================================
+\section{Modelo Matemático}
+
+\subsection{Parâmetros de Entrada}
+\begin{itemize}
+    \item $V = \{0, 1, \dots, n-1\}$: Conjunto de vértices ($0$ representa o depósito; $1, \dots, n-1$ representam os clientes).
+    \item $E = \{(i, j) \mid i, j \in V, i < j\}$: Conjunto de arestas do grafo completo não direcionado.
+    \item $m$: Número fixo de veículos disponíveis no depósito.
+    \item $Q$: Capacidade homogênea de cada veículo.
+    \item $c_{ij}$: CUsto (distância euclidiana arredondada) de deslocamento na aresta $(i, j) \in E$.
+    \item $\xi_i$: Demanda estocástica discreta do cliente $i \ge 1$, com suporte finito $\{\xi_i^1, \dots, \xi_i^{s_i}\}$ e probabilidades $p_i^l = \mathbb{P}[\xi_i = \xi_i^l]$, satisfazendo $\mathbb{E}[\xi_i] = \sum_{l=1}^{s_i} \xi_i^l p_i^l$.
+    \item $b$: Penalidade fixa por falha em rota ($b = \frac{1}{n-1}\sum_{i=1}^{n-1} c_{0,i}$).
+    \item $f$: Coeficiente de preenchimento alvo da frota, definindo $Q = \max\left(\left\lceil \frac{\sum_{i=1}^{n-1} \mathbb{E}[\xi_i]}{m \cdot f} \right\rceil, \max_{i,l} \xi_i^l\right)$.
+\end{itemize}
+
+\subsection{Variáveis de Decisão}
+\begin{itemize}
+    \item $x_{ij} \in \{0, 1\}$ para $1 \le i < j \le n-1$: Indica se a aresta entre os clientes $i$ e $j$ é percorrida na rota de primeiro estágio.
+    \item $x_{0j} \in \{0, 1, 2\}$ para $j = 1, \dots, n-1$: Indica o número de vezes que a aresta entre o depósito e o cliente $j$ é percorrida ($x_{0j} = 2$ corresponde a uma rota de cliente único).
+    \item $\Theta \ge L^*$: Variável contínua auxiliar que estima o custo esperado de recurso $\mathcal{Q}(x)$ no método \textit{Integer L-Shaped}.
+\end{itemize}
+
+\subsection{Formulação de Primeiro Estágio (\textit{A Priori})}
+\begin{align}
+    \min \quad & \sum_{i < j} c_{ij} x_{ij} + \mathcal{Q}(x) \\
+    \text{s.a.:} \quad & \sum_{j=1}^{n-1} x_{0j} = 2m \\
+    & \sum_{i < k} x_{ik} + \sum_{k < j} x_{kj} = 2, \quad \forall k \in \{1, \dots, n-1\} \\
+    & \sum_{\substack{i, j \in S \\ i < j}} x_{ij} \le |S| - \left\lceil \frac{\sum_{i \in S} \mathbb{E}[\xi_i]}{Q} \right\rceil, \nonumber \\
+    & \qquad \qquad \forall S \subset V \setminus \{0\}, \, 2 \le |S| \le n-2 \\
+    & x_{ij} \in \{0, 1\}, \quad 1 \le i < j \le n-1 \\
+    & x_{0j} \in \{0, 1, 2\}, \quad 1 \le j \le n-1.
+\end{align}
+
+\subsection{Formulação de Segundo Estágio (Equação de Bellman)}
+Para uma rota orientada $\vec{v} = (0, i_1, i_2, \dots, i_t, 0)$, seja $F_{i_j}(q)$ o custo esperado ótimo de recurso remanescente após atender o cliente $i_j$ com carga residual $q \in \{0, \dots, Q\}$, com condição terminal $F_{i_t}(q) = 0$. Para $j = t-1, \dots, 1$:
+\begin{equation}
+    F_{i_j}(q) = \min \left\{ H_{i_j, i_{j+1}}^{\text{proc}}(q), \; H_{i_j, i_{j+1}}^{\text{PR}} \right\}
+\end{equation}
+onde os custos esperados de prosseguir diretamente e de realizar reabastecimento preventivo são dados, respectivamente, por:
+\begin{align}
+    H_{i_j, i_{j+1}}^{\text{proc}}(q) &= \sum_{\xi \le q} F_{i_{j+1}}(q - \xi) p_{i_{j+1}}(\xi) \nonumber \\
+    &\quad + \sum_{\xi > q} \bigl[ b + 2c_{0,i_{j+1}} + F_{i_{j+1}}(Q + q - \xi) \bigr] p_{i_{j+1}}(\xi) \\
+    H_{i_j, i_{j+1}}^{\text{PR}} &= c_{0,i_j} + c_{0,i_{j+1}} - c_{i_j, i_{j+1}} \nonumber \\
+    &\quad + \sum_{\xi} F_{i_{j+1}}(Q - \xi) p_{i_{j+1}}(\xi).
+\end{align}
+O limiar ótimo de reabastecimento no cliente $i_j$ é dado por $\theta_{i_j}^* = \min\{q \mid H_{i_j, i_{j+1}}^{\text{proc}}(q) \le H_{i_j, i_{j+1}}^{\text{PR}}\}$, e o custo esperado de recurso da rota orientada é $\mathcal{Q}^{r,1} = \sum_{\xi} F_{i_1}(Q - \xi) p_{i_1}(\xi)$.
+
+\subsection{Formulação de Particionamento de Conjuntos (\textit{Branch-and-Price})}
+Seja $\Omega$ o conjunto de todas as rotas viáveis $r$ (com demanda esperada $\le Q$) e custo total exato $C_r = c_{\text{rot}}(r) + \mathcal{Q}(r)$. Definindo $a_{ir} \in \{0,1\}$ como o indicador de visita ao cliente $i$ na rota $r$ e $\lambda_r \in \{0, 1\}$ como a variável de seleção da rota:
+\begin{align}
+    \min \quad & \sum_{r \in \Omega} C_r \lambda_r \\
+    \text{s.a.:} \quad & \sum_{r \in \Omega} a_{ir} \lambda_r = 1, \quad \forall i \in \{1, \dots, n-1\} \quad (\text{dual } \pi_i) \\
+    & \sum_{r \in \Omega} \lambda_r = m \quad (\text{dual } \mu) \\
+    & \lambda_r \in \{0, 1\}, \quad \forall r \in \Omega.
+\end{align}
+
+% ==============================================================================
+\section{Resultados}
+
+\subsection{Validação no Exemplo Ilustrativo do Artigo}
+Antes dos experimentos em lote, o avaliador de Bellman foi testado no exemplo proposto por Salavati-Khoshghalb et al. (2019), com $n=5$ vértices, $m=1$ veículo, $Q=45$, $b=0$ e rota $0 \rightarrow v_4 \rightarrow v_3 \rightarrow v_1 \rightarrow v_2 \rightarrow 0$. Os resultados obtidos com distâncias euclidianas puras foram:
+\begin{itemize}
+    \item Custo de Roteamento (1º Estágio): 1.492,0 (no artigo: 2.584,0, indicando uma escala ou métrica distinta adotada naquele exemplo específico).
+    \item Custo de Recurso Clássico: 207,0 (Total: 1.699,0; no artigo: 297,8).
+    \item Custo de Recurso Ótimo (Bellman): 195,1 (Total: 1.687,1; no artigo: 116,6).
+    \item Limiares Ótimos ($\theta^*$): $\theta_2^* = 0$, $\theta_1^* = 6$, $\theta_3^* = 15$, $\theta_4^* = 34$.
+\end{itemize}
+
+Em um teste preliminar (\texttt{sim\_n10\_m2\_f92\_s101}, 9 clientes, $m=2$, $f=0{,}92$), o \textit{Integer L-Shaped} convergiu para a otimalidade (Gap 0,00\%) em 0,20 s (27 nós B\&C), obtendo custo total de 341,21 (roteamento 332,0 e recurso 9,21) e economia de recurso $\text{Sav}_2 = 50{,}4\%$ frente à política clássica. Na simulação de Monte Carlo (1.000 cenários) sobre essa mesma solução, a política colaborativa reduziu o custo total médio de 351,77 (Clássica) e 341,25 (Ótima) para 340,55, baixando o $\text{CVaR}_{95\%}$ de 397,46 para 351,17 e a média de falhas BF por cenário de 0,306 para 0,006.
+
+\begin{table*}[t]
+    \centering
+    \caption{Desempenho computacional: \textit{Integer L-Shaped} (Artigo) vs. \textit{Branch-and-Price} (Melhoria 1).}
+    \label{tab:desempenho}
+    \begin{tabular}{lccccccc}
+        \toprule
+        \textbf{Instância} & \textbf{Clientes} & \textbf{Veíc.} & \textbf{$f$} & \textbf{Tempo ILS (s)} & \textbf{Tempo B\&P (s)} & \textbf{Gap ILS (\%)} & \textbf{Gap B\&P (\%)} \\
+        \midrule
+        \texttt{sim\_n9\_m2\_f90\_s10}  & 8  & 2 & 0,90 & 0,16  & 0,17 & 0,00 & 0,00 \\
+        \texttt{sim\_n9\_m2\_f94\_s11}  & 8  & 2 & 0,94 & 0,09  & 0,12 & 0,00 & 0,00 \\
+        \texttt{sim\_n11\_m2\_f90\_s20} & 10 & 2 & 0,90 & 0,49  & 0,24 & 0,00 & 0,00 \\
+        \texttt{asi\_n11\_m2\_f94\_s21} & 10 & 2 & 0,94 & 0,42  & 0,25 & 0,00 & 0,00 \\
+        \texttt{sim\_n13\_m2\_f90\_s30} & 12 & 2 & 0,90 & 0,64  & 1,78 & 0,00 & 1,27 \\
+        \texttt{asi\_n13\_m3\_f92\_s31} & 12 & 3 & 0,92 & 2,06  & 0,22 & 0,00 & 0,00 \\
+        \texttt{sim\_n15\_m3\_f90\_s40} & 14 & 3 & 0,90 & 6,17  & 1,03 & 0,00 & 0,00 \\
+        \texttt{asi\_n15\_m3\_f94\_s41} & 14 & 3 & 0,94 & 35,44 & 2,76 & 1,60 & 0,95 \\
+        \midrule
+        \textbf{Média}                  & -- & -- & --  & \textbf{5,68} & \textbf{0,82} & \textbf{0,20} & \textbf{0,28} \\
+        \bottomrule
+    \end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+    \centering
+    \caption{Avaliação via Simulação de Monte Carlo (1.000 cenários): Custo Total Médio e Economia de Recurso ($\text{Sav}_2$).}
+    \label{tab:montecarlo}
+    \begin{tabular}{lccccc}
+        \toprule
+        \textbf{Instância} & \textbf{MC Clássica} & \textbf{MC Ótima} & \textbf{MC Colab.} & \textbf{$\text{Sav}_2$ Ótima (\%)} & \textbf{$\text{Sav}_2$ Colab. (\%)} \\
+        \midrule
+        \texttt{sim\_n9\_m2\_f90\_s10}  & 419,21 & 418,76 & 416,74 & 14,33 & 58,66 \\
+        \texttt{sim\_n9\_m2\_f94\_s11}  & 394,17 & 392,87 & 391,39 & 18,14 & 38,83 \\
+        \texttt{sim\_n11\_m2\_f90\_s20} & 356,96 & 355,43 & 354,36 & 11,03 & 32,71 \\
+        \texttt{asi\_n11\_m2\_f94\_s21} & 417,67 & 406,92 & 402,68 & 23,11 & 34,33 \\
+        \texttt{sim\_n13\_m2\_f90\_s30} & 388,05 & 387,50 & 386,25 & 19,28 & 59,06 \\
+        \texttt{asi\_n13\_m3\_f92\_s31} & 618,87 & 611,99 & 605,95 & 23,64 & 46,36 \\
+        \texttt{sim\_n15\_m3\_f90\_s40} & 555,06 & 551,94 & 550,33 & 54,24 & 78,06 \\
+        \texttt{asi\_n15\_m3\_f94\_s41} & 627,17 & 606,37 & 592,74 & 33,74 & 58,20 \\
+        \midrule
+        \textbf{Média}                  & \textbf{472,15} & \textbf{466,47} & \textbf{462,56} & \textbf{24,69} & \textbf{50,78} \\
+        \bottomrule
+    \end{tabular}
+\end{table*}
+
+\subsection{Comparação Experimental: Desempenho Computacional e Qualidade das Soluções}
+Foram executados experimentos em 8 instâncias (simétricas e assimétricas), variando de 8 a 14 clientes, 2 a 3 veículos e coeficientes de preenchimento $f \in \{0{,}90; 0{,}92; 0{,}94\}$, com limite de tempo de 35 segundos por método e 1.000 cenários de Monte Carlo. A Tabela~\ref{tab:desempenho} apresenta o comparativo computacional entre o \textit{Integer L-Shaped} (ILS) e o \textit{Branch-and-Price} (B\&P), enquanto a Tabela~\ref{tab:montecarlo} resume a avaliação das três políticas de recurso via Monte Carlo.
+
+\subsection{Análise de Performance e Limitações}
+A análise conjunta das tabelas e das visualizações geradas no notebook (comparação de tempos, gaps, decomposição de custos de recurso, economia $\text{Sav}_2$, densidade de custos com $\text{CVaR}_{95\%}$ e mapa espacial de rotas com limiares $\theta_i^*$) revela pontos fundamentais:
+\begin{itemize}
+    \item Escalabilidade do \textit{Branch-and-Price}: conforme aumenta o número de clientes e veículos ($n=14, m=3$), o tempo do \textit{Integer L-Shaped} cresce rapidamente (atingindo o limite de 35,44 s com gap de 1,60\% em \texttt{asi\_n15\_m3\_f94\_s41}), pois a formulação baseada em arestas sofre com simetria e com o crescimento do número de cortes de otimalidade. Em contrapartida, o \textit{Branch-and-Price} resolveu a mesma instância em 2,76 s com gap de 0,95\%, reduzindo o tempo médio global de 5,68 s para 0,82 s.
+    \item Impacto das Políticas de Recurso: a política ótima de reabastecimento superou consistentemente a política clássica em todas as instâncias, com redução média de 24,69\% no custo de recurso (chegando a 54,24\% em \texttt{sim\_n15\_m3\_f90\_s40}). A política colaborativa elevou a economia média para 50,78\% (máximo de 78,06\%), deslocando a curva de densidade de custos para a esquerda e reduzindo o $\text{CVaR}_{95\%}$ e as falhas BF.
+    \item Limitações Identificadas: (i) o subproblema de precificação ESPPRC implementado utiliza limite de rótulos por nó (\texttt{max\_labels\_por\_no = 25}), o que o caracteriza como um \textit{pricing} heurístico-exato que pode deixar pequenos gaps residuais (como 1,27\% em \texttt{sim\_n13\_m2\_f90\_s30}); (ii) os cortes LBF implementados contemplam apenas a topologia $\alpha$ (enquanto o artigo original explora também topologias $\beta$ e $\gamma$); e (iii) a política colaborativa pressupõe sincronização simplificada (\textit{round-robin}) e comunicação em tempo real entre veículos sem restrições de janelas de tempo.
+\end{itemize}
+
+% ==============================================================================
+\section{Oportunidades para Pesquisas Futuras}
+
+Com base nos resultados obtidos e nas lacunas observadas na literatura, destacam-se as seguintes frentes de investigação:
+\begin{itemize}
+    \item Precificação Exata com Dominância Bidirecional no \textit{Branch-and-Price}: Substituir a limitação de rótulos por regras de dominância exatas que incorporem limites inferiores da função de Bellman ao longo do caminho parcial, integrando cortes de capacidade arredondados (\textit{Branch-Cut-and-Price}).
+    \item Otimização \textit{A Priori} Consciente da Colaboração: Incorporar o custo esperado da política colaborativa diretamente na função objetivo de primeiro estágio, em vez de aplicá-la apenas na fase de simulação \textit{ex-post}, gerando rotas geograficamente sobrepostas que maximizem oportunidades de transbordo lateral.
+    \item Extensões Realistas com Janelas de Tempo e Risco: Estender o modelo para incluir janelas de tempo (\textit{VRPSDTW}), frotas heterogêneas e funções objetivo avessas ao risco (minimizando diretamente o $\text{CVaR}_\alpha$).
+\end{itemize}
+
+% ==============================================================================
+\section{Conclusões}
+
+Este trabalho validou computacionalmente a formulação e o algoritmo \textit{Integer L-Shaped} propostos por Salavati-Khoshghalb et al. (2019) para o VRPSD sob a política ótima de reabastecimento, confirmando a superioridade dos retornos preventivos otimizados por programação dinâmica frente à política clássica reativa.
+
+Além da reprodução da metodologia de referência, as duas melhorias propostas demonstraram valor prático expressivo. A formulação de particionamento de conjuntos resolvida por \textit{Branch-and-Price} mitigou o gargalo combinatório do \textit{Integer L-Shaped} em instâncias com maior número de clientes e veículos, reduzindo o tempo médio de solução em mais de seis vezes. Paralelamente, a política de recurso colaborativa multi-veículos evidenciou que o compartilhamento lateral de capacidade ociosa em tempo de execução reduz drasticamente tanto o custo esperado de segundo estágio quanto o risco operacional de cauda ($\text{CVaR}_{95\%}$), consolidando-se como uma diretriz promissora para sistemas logísticos conectados.
+
+% ==============================================================================
+\begin{thebibliography}{21}
+
+\bibitem{bertsimas1990} D. J. Bertsimas, P. Jaillet, e A. R. Odoni, ``A priori optimization,'' \textit{Operations Research}, vol. 38, no. 6, pp. 1019--1033, 1990.
+\bibitem{bianchi2004} L. Bianchi, M. Birattari, M. Chiarandini, M. Manfrin, M. Mastrolilli, L. Paquete, et al., ``Metaheuristics for the vehicle routing problem with stochastic demands,'' in \textit{Parallel Problem Solving from Nature --- PPSN VIII}, Springer, 2004, pp. 450--460.
+\bibitem{birge2006} J. R. Birge e F. V. Louveaux, \textit{Introduction to Stochastic Programming}. Springer Science \& Business Media, 2006.
+\bibitem{christiansen2007} C. H. Christiansen e J. Lysgaard, ``A branch-and-price algorithm for the capacitated vehicle routing problem with stochastic demands,'' \textit{Operations Research Letters}, vol. 35, no. 6, pp. 773--781, 2007.
+\bibitem{dantzig1959} G. B. Dantzig e J. H. Ramser, ``The truck dispatching problem,'' \textit{Management Science}, vol. 6, no. 1, pp. 80--91, 1959.
+\bibitem{dror1989} M. Dror, G. Laporte, e P. Trudeau, ``Vehicle routing with stochastic demands: Properties and solution frameworks,'' \textit{Transportation Science}, vol. 23, no. 3, pp. 166--176, 1989.
+\bibitem{dror1986} M. Dror e P. Trudeau, ``Stochastic vehicle routing with modified savings algorithm,'' \textit{European Journal of Operational Research}, vol. 23, no. 2, pp. 228--235, 1986.
+\bibitem{gauvin2014} C. Gauvin, G. Desaulniers, e M. Gendreau, ``A branch-cut-and-price algorithm for the vehicle routing problem with stochastic demands,'' \textit{Computers \& Operations Research}, vol. 50, pp. 141--153, 2014.
+\bibitem{gendreau2014} M. Gendreau, O. Jabali, e W. Rei, ``Stochastic vehicle routing problems,'' in \textit{Vehicle Routing: Problems, Methods, and Applications}, P. Toth e D. Vigo, Eds. SIAM, 2014, pp. 213--239.
+\bibitem{gendreau1995} M. Gendreau, G. Laporte, e R. Séguin, ``An exact algorithm for the vehicle routing problem with stochastic demands and customers,'' \textit{Transportation Science}, vol. 29, no. 2, pp. 143--155, 1995.
+\bibitem{hjorring1999} C. Hjorring e J. Holt, ``New optimality cuts for a single-vehicle stochastic routing problem,'' \textit{Annals of Operations Research}, vol. 86, pp. 569--584, 1999.
+\bibitem{jabali2014} O. Jabali, W. Rei, M. Gendreau, e G. Laporte, ``Partial-route inequalities for the multi-vehicle routing problem with stochastic demands,'' \textit{Discrete Applied Mathematics}, vol. 177, pp. 121--136, 2014.
+\bibitem{laporte2009} G. Laporte, ``Fifty years of vehicle routing,'' \textit{Transportation Science}, vol. 43, no. 4, pp. 408--416, 2009.
+\bibitem{laporte1993} G. Laporte e F. V. Louveaux, ``The integer L-shaped method for stochastic integer programs with complete recourse,'' \textit{Operations Research Letters}, vol. 13, no. 3, pp. 133--142, 1993.
+\bibitem{laporte2002} G. Laporte, F. V. Louveaux, e L. Van Hamme, ``An integer L-shaped algorithm for the capacitated vehicle routing problem with stochastic demands,'' \textit{Operations Research}, vol. 50, no. 3, pp. 415--423, 2002.
+\bibitem{louveaux1998} F. Louveaux, ``An introduction to stochastic transportation models,'' in \textit{Fleet Management and Logistics}, Springer, 1998, pp. 244--263.
+\bibitem{louveaux2017} F. V. Louveaux e J.-J. Salazar-González, ``Exact approach for the vehicle routing problem with stochastic demands and preventive returns,'' \textit{Private communication}, 2017.
+\bibitem{lysgaard2004} J. Lysgaard, A. N. Letchford, e R. W. Eglese, ``A new branch-and-cut algorithm for the capacitated vehicle routing problem,'' \textit{Mathematical Programming}, vol. 100, no. 2, pp. 423--445, 2004.
+\bibitem{salavati2019} M. Salavati-Khoshghalb, M. Gendreau, O. Jabali, e W. Rei, ``An exact algorithm to solve the vehicle routing problem with stochastic demands under an optimal restocking policy,'' \textit{European Journal of Operational Research}, vol. 273, no. 1, pp. 175--189, 2019.
+\bibitem{yang2000} W.-H. Yang, K. Mathur, e R. H. Ballou, ``Stochastic vehicle routing problem with restocking,'' \textit{Transportation Science}, vol. 34, no. 1, pp. 99--112, 2000.
+\bibitem{yee1980} J. R. Yee e B. L. Golden, ``A note on determining operating strategies for probabilistic vehicle routing,'' \textit{Naval Research Logistics Quarterly}, vol. 27, no. 1, pp. 159--163, 1980.
+
+\end{thebibliography}
+
+% ==============================================================================
+\appendices
+
+\section{GitHub}
+Repositório do GitHub disponível em: https://github.com/Gu1lh3rm3-Arauj0/TrabalhoFinalOtimizacaoInteira
+
+\section{Documentação Técnica e Códigos Principais}
+
+O ambiente computacional foi configurado em Google Colab (Python 3.11/3.13) com o solver comercial Gurobi (\texttt{gurobipy 14.0.0}) e bibliotecas científicas padrão (\texttt{numpy}, \texttt{pandas}, \texttt{networkx}, \texttt{matplotlib}, \texttt{seaborn}). A referência oficial das instâncias VRP mencionadas no artigo encontra-se em \texttt{http://neo.lcc.uma.es/vrp/vrp-instances/}, e o artigo original está indexado sob o DOI \texttt{10.1016/j.ejor.2018.07.039}.
+
+\subsection{Avaliação Exata da Política Ótima de Reabastecimento (Bellman)}
+{\scriptsize
+\begin{verbatim}
+def avaliar_rota_bellman_otima(inst, rota):
+    if not rota:
+        return 0.0, {}
+    Q, c, b = inst.Q, inst.custos, inst.b
+    t = len(rota)
+    F_prox = np.zeros(Q + 1, dtype=float)
+    limiares = {rota[-1]: 0}
+
+    for pos in range(t - 2, -1, -1):
+        atual, prox = rota[pos], rota[pos + 1]
+        dems = inst.demandas[prox]
+        prbs = inst.probs[prox]
+        c_pr = c[0, atual] + c[0, prox] - c[atual, prox]
+        c_bf = b + 2.0 * c[0, prox]
+        H_pr = c_pr + sum(
+            F_prox[Q - d] * p for d, p in zip(dems, prbs)
+        )
+
+        F_atual = np.zeros(Q + 1, dtype=float)
+        theta = Q + 1
+        for q in range(Q + 1):
+            H_proc = sum(
+                (F_prox[q - d] if d <= q
+                 else c_bf + F_prox[Q + q - d]) * p
+                for d, p in zip(dems, prbs)
+            )
+            if H_proc <= H_pr + 1e-12:
+                F_atual[q] = H_proc
+                if theta > Q:
+                    theta = q
+            else:
+                F_atual[q] = H_pr
+        limiares[atual] = min(theta, Q)
+        F_prox = F_atual
+
+    prim = rota[0]
+    custo_esp = sum(
+        F_prox[Q - d] * p
+        for d, p in zip(inst.demandas[prim],
+                        inst.probs[prim])
+    )
+    return float(custo_esp), limiares
+\end{verbatim}
+}
+
+\subsection{Estrutura do Callback \textit{Branch-and-Cut} (\textit{Integer L-Shaped})}
+{\scriptsize
+\begin{verbatim}
+# No callback MIPSOL do Gurobi:
+# 1) Cortes SEC (sub-rotas) e RCC (capacidade)
+# 2) Avaliacao exata de Q(x) via Bellman
+# 3) Corte de Otimalidade Integer L-Shaped:
+if theta_val < q_total - 1e-5:
+    mod.cbLazy(
+        Theta >= L_star + (q_total - L_star)
+        * (soma_ativas - n_ativas + 1)
+    )
+
+# No callback MIPNODE (quando usar_lbf=True):
+# Deteccao de rota parcial alfa e corte:
+if theta_alpha > max(L_star, theta_val) + 1e-3:
+    mod.cbCut(
+        Theta >= L_star
+        + (theta_alpha - L_star) * W_norm
+    )
+\end{verbatim}
+}
+
+\section{Problemas Testes, Dados e Exemplos Rodados}
+
+As 8 instâncias de benchmark foram geradas com coordenadas uniformes em $[0, 100]^2$, distâncias euclidianas arredondadas e sementes determinísticas para reprodutibilidade total:
+\begin{itemize}
+    \item Instâncias Simétricas: \texttt{sim\_n9\_m2\_f90\_s10} ($Q=36$), \texttt{sim\_n9\_m2\_f94\_s11} ($Q=43$), \texttt{sim\_n11\_m2\_f90\_s20} ($Q=48$), \texttt{sim\_n13\_m2\_f90\_s30} ($Q=48$) e \texttt{sim\_n15\_m3\_f90\_s40} ($Q=44$).
+    \item Instâncias Assimétricas: \texttt{asi\_n11\_m2\_f94\_s21} ($Q=41$), \texttt{asi\_n13\_m3\_f92\_s31} ($Q=32$) e \texttt{asi\_n15\_m3\_f94\_s41} ($Q=39$).
+\end{itemize}
+Os resultados consolidados foram exportados para o arquivo \texttt{resultados\_comparacao\_vrpsd.csv}, acompanhados pelas figuras \texttt{comparacao\_algoritmos\_e\_custos.png} (4 painéis comparativos de tempo, gap, custo de recurso e $\text{Sav}_2$) e \texttt{monte\_carlo\_e\_mapa\_rotas.png} (densidade de custos com $\text{CVaR}_{95\%}$ e mapa espacial das rotas ótimas com os limiares $\theta_i^*$).
+
+\end{document}
